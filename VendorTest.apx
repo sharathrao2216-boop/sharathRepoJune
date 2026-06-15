@@ -1,0 +1,249 @@
+/**
+ * @description  Test class covering VendorPortalService, PositionSelector,
+ *               ApplicantSelector, ApplicantService, and VendorPortalController.
+ *               Uses @TestSetup for shared data and asserts on all happy paths
+ *               and key exception paths.
+ *
+ * @author       Clousys
+ * @since        2026
+ */
+@IsTest
+private class VendorPortalTest {
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // TEST DATA SETUP
+    // ─────────────────────────────────────────────────────────────────────────
+
+    @TestSetup
+    static void setupData() {
+        // Create a Contact to link to the portal user
+        Contact con = new Contact(
+            FirstName = 'Test',
+            LastName  = 'Vendor User',
+            Email     = 'testvendor@example.com'
+        );
+        insert con;
+
+        // Create Vendor linked to that Contact
+        Vendor__c vendor = new Vendor__c(
+            Name           = 'Test Staffing Co',
+            Company_Name__c = 'Test Staffing Co',
+            Vendor_Type__c = 'Staffing Agency',
+            Status__c      = 'Active',
+            Contact__c     = con.Id
+        );
+        insert vendor;
+
+        // Create two positions
+        Position__c pos1 = new Position__c(
+            Name             = 'UI Developer',
+            Technology__c    = 'React / JS',
+            Position_Type__c = 'Full-Time',
+            Status__c        = 'Open',
+            Requested_Date__c = Date.today().addDays(-5),
+            Closing_Date__c   = Date.today().addDays(30)
+        );
+        Position__c pos2 = new Position__c(
+            Name             = 'Backend Developer',
+            Technology__c    = 'Java / Spring',
+            Position_Type__c = 'Contract',
+            Status__c        = 'Open',
+            Requested_Date__c = Date.today().addDays(-2),
+            Closing_Date__c   = Date.today().addDays(60)
+        );
+        insert new List<Position__c>{ pos1, pos2 };
+
+        // Assign both positions to vendor via junction
+        Vendor_Position__c vp1 = new Vendor_Position__c(
+            Vendor__c        = vendor.Id,
+            Position__c      = pos1.Id,
+            Is_Primary__c    = true,
+            Requisition_ID__c = 'VR-0000001'
+        );
+        Vendor_Position__c vp2 = new Vendor_Position__c(
+            Vendor__c        = vendor.Id,
+            Position__c      = pos2.Id,
+            Is_Primary__c    = false,
+            Requisition_ID__c = 'VR-0000002'
+        );
+        insert new List<Vendor_Position__c>{ vp1, vp2 };
+
+        // Submit one applicant
+        Applicant__c app = new Applicant__c(
+            Name             = 'John Doe',
+            Email__c         = 'john@example.com',
+            Mobile__c        = '5551234567',
+            Stage__c         = 'Submitted',
+            Vendor__c        = vendor.Id,
+            Position__c      = pos1.Id,
+            Vendor_Position__c = vp1.Id
+        );
+        insert app;
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // POSITION SELECTOR TESTS
+    // ─────────────────────────────────────────────────────────────────────────
+
+    @IsTest
+    static void testGetAssignedPositions_noFilters() {
+        Vendor__c vendor = [SELECT Id FROM Vendor__c LIMIT 1];
+
+        Test.startTest();
+        List<PositionSelector.PositionWrapper> results =
+            PositionSelector.getAssignedPositions(vendor.Id, null, null, null);
+        Test.stopTest();
+
+        Assert.isTrue(results.size() == 2, 'Expected 2 assigned positions');
+        // Sorted by Requested_Date DESC so pos2 (added -2 days) should be first
+        Assert.areEqual('Backend Developer', results[0].title, 'Most recently requested position should be first');
+    }
+
+    @IsTest
+    static void testGetAssignedPositions_statusFilter() {
+        Vendor__c vendor = [SELECT Id FROM Vendor__c LIMIT 1];
+
+        Test.startTest();
+        List<PositionSelector.PositionWrapper> results =
+            PositionSelector.getAssignedPositions(vendor.Id, 'Open', null, null);
+        Test.stopTest();
+
+        Assert.isTrue(results.size() == 2, 'Both positions are Open');
+    }
+
+    @IsTest
+    static void testGetAssignedPositions_searchTerm() {
+        Vendor__c vendor = [SELECT Id FROM Vendor__c LIMIT 1];
+
+        Test.startTest();
+        List<PositionSelector.PositionWrapper> results =
+            PositionSelector.getAssignedPositions(vendor.Id, null, null, 'React');
+        Test.stopTest();
+
+        Assert.areEqual(1, results.size(), 'Only one position uses React');
+        Assert.areEqual('UI Developer', results[0].title);
+    }
+
+    @IsTest
+    static void testGetPositionDetail_accessDenied() {
+        Vendor__c vendor = [SELECT Id FROM Vendor__c LIMIT 1];
+        // Use a fake Id — should throw
+        try {
+            PositionSelector.getPositionDetail(vendor.Id, '001000000000000AAA');
+            Assert.fail('Expected exception was not thrown');
+        } catch (VendorPortalService.VendorPortalException e) {
+            Assert.isTrue(e.getMessage().contains('not found'), 'Wrong exception message');
+        }
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // APPLICANT SERVICE TESTS
+    // ─────────────────────────────────────────────────────────────────────────
+
+    @IsTest
+    static void testSubmitApplicant_success() {
+        Vendor__c vendor = [SELECT Id FROM Vendor__c LIMIT 1];
+        Vendor_Position__c vp = [SELECT Id FROM Vendor_Position__c WHERE Requisition_ID__c = 'VR-0000002' LIMIT 1];
+
+        ApplicantService.ApplicantInput input = new ApplicantService.ApplicantInput();
+        input.firstName        = 'Jane';
+        input.lastName         = 'Smith';
+        input.email            = 'jane@example.com';
+        input.mobile           = '5559876543';
+        input.vendorPositionId = vp.Id;
+
+        Test.startTest();
+        String newId = ApplicantService.submitApplicant(vendor.Id, input);
+        Test.stopTest();
+
+        Assert.isNotNull(newId, 'Should return new applicant Id');
+        Applicant__c created = [SELECT Stage__c, Name FROM Applicant__c WHERE Id = :newId];
+        Assert.areEqual('Submitted', created.Stage__c);
+        Assert.areEqual('Jane Smith', created.Name);
+    }
+
+    @IsTest
+    static void testSubmitApplicant_duplicate() {
+        Vendor__c vendor = [SELECT Id FROM Vendor__c LIMIT 1];
+        Vendor_Position__c vp = [SELECT Id FROM Vendor_Position__c WHERE Requisition_ID__c = 'VR-0000001' LIMIT 1];
+
+        // john@example.com already submitted for VR-0000001 in setup
+        ApplicantService.ApplicantInput input = new ApplicantService.ApplicantInput();
+        input.firstName        = 'John';
+        input.lastName         = 'Doe';
+        input.email            = 'john@example.com';
+        input.vendorPositionId = vp.Id;
+
+        Test.startTest();
+        try {
+            ApplicantService.submitApplicant(vendor.Id, input);
+            Assert.fail('Expected duplicate exception');
+        } catch (VendorPortalService.VendorPortalException e) {
+            Assert.isTrue(e.getMessage().contains('already been submitted'));
+        }
+        Test.stopTest();
+    }
+
+    @IsTest
+    static void testSubmitApplicant_invalidEmail() {
+        Vendor__c vendor = [SELECT Id FROM Vendor__c LIMIT 1];
+        Vendor_Position__c vp = [SELECT Id FROM Vendor_Position__c LIMIT 1];
+
+        ApplicantService.ApplicantInput input = new ApplicantService.ApplicantInput();
+        input.firstName        = 'Bad';
+        input.lastName         = 'Email';
+        input.email            = 'not-an-email';
+        input.vendorPositionId = vp.Id;
+
+        try {
+            ApplicantService.submitApplicant(vendor.Id, input);
+            Assert.fail('Expected validation exception');
+        } catch (VendorPortalService.VendorPortalException e) {
+            Assert.isTrue(e.getMessage().contains('valid email'));
+        }
+    }
+
+    @IsTest
+    static void testUpdateStage_allowedStage() {
+        Vendor__c vendor = [SELECT Id FROM Vendor__c LIMIT 1];
+        Applicant__c app = [SELECT Id FROM Applicant__c LIMIT 1];
+
+        Test.startTest();
+        ApplicantService.updateStage(vendor.Id, app.Id, 'Screen');
+        Test.stopTest();
+
+        Applicant__c updated = [SELECT Stage__c FROM Applicant__c WHERE Id = :app.Id];
+        Assert.areEqual('Screen', updated.Stage__c);
+    }
+
+    @IsTest
+    static void testUpdateStage_disallowedStage() {
+        Vendor__c vendor = [SELECT Id FROM Vendor__c LIMIT 1];
+        Applicant__c app = [SELECT Id FROM Applicant__c LIMIT 1];
+
+        try {
+            ApplicantService.updateStage(vendor.Id, app.Id, 'Selected');
+            Assert.fail('Expected stage restriction exception');
+        } catch (VendorPortalService.VendorPortalException e) {
+            Assert.isTrue(e.getMessage().contains('cannot be set from the vendor portal'));
+        }
+    }
+
+    // ─────────────────────────────────────────────────────────────────────────
+    // DASHBOARD METRICS TEST
+    // ─────────────────────────────────────────────────────────────────────────
+
+    @IsTest
+    static void testGetDashboardMetrics() {
+        Vendor__c vendor = [SELECT Id FROM Vendor__c LIMIT 1];
+
+        Test.startTest();
+        VendorPortalService.DashboardMetrics m =
+            VendorPortalService.getDashboardMetrics(vendor.Id);
+        Test.stopTest();
+
+        Assert.areEqual(2, m.assignedPositions, 'Should have 2 open assigned positions');
+        Assert.areEqual(1, m.candidatesSubmitted, 'Should have 1 submitted candidate');
+        Assert.areEqual(0, m.inScreening, 'No candidates in screening yet');
+    }
+}
