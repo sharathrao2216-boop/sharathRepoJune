@@ -1,0 +1,163 @@
+@isTest
+public class HierarchyTest {
+
+    private static User createUser(String alias) {
+        Profile p = [SELECT Id FROM Profile WHERE Name = 'Standard User' LIMIT 1];
+        User u = new User(
+            Alias = alias,
+            Email = alias + '@test.com',
+            EmailEncodingKey = 'UTF-8',
+            LastName = 'Test',
+            LanguageLocaleKey = 'en_US',
+            LocaleSidKey = 'en_US',
+            ProfileId = p.Id,
+            TimeZoneSidKey = 'America/Los_Angeles',
+            Username = alias + '@test.com.' + System.currentTimeMillis()
+        );
+        insert u;
+        return u;
+    }
+
+    private static SIMR__Employee_Directory__c makeDirectory(User u, String f, String l, Id reportsTo, Id baseEmpId, String sal) {
+        SIMR__Employee_Directory__c ed = new SIMR__Employee_Directory__c(
+            SIMR__First_Name__c = f,
+            SIMR__Last_Name__c = l,
+            SIMR__Email__c = (f + '.' + l + '@test.com').toLowerCase(),
+            SIMR__Employee_User__c = u != null ? u.Id : null,
+            SIMR__Reporting_to__c = reportsTo,
+            SIMR__Employee__c = baseEmpId,
+            SIMR__Salutation__c = sal,
+            SIMR__Status__c  = 'Active'
+        );
+        insert ed;
+        return ed;
+    }
+
+
+    @isTest
+    static void testGetFullHierarchy_happyPath() {
+        User managerUser = createUser('mgr');
+        User employeeUser = createUser('emp');
+
+        SIMR__Employee__c baseManager = makeBaseEmp('Manager','One','Mr.','managertest@test.com');
+        SIMR__Employee__c baseEmployee = makeBaseEmp('Employee','One','Ms.','employee@test.com');
+
+        SIMR__Employee_Directory__c manager = makeDirectory(managerUser, 'Manager','One', null, baseManager.Id, 'Mr.');
+        SIMR__Employee_Directory__c employee = makeDirectory(employeeUser, 'Employee','One', manager.Id, baseEmployee.Id, 'Ms.');
+
+        Test.startTest();
+        Map<String, Object> result = EmployeeHierarchyController.getFullHierarchy(employee.Id);
+        Test.stopTest();
+
+        System.assertNotEquals(null, result, 'Result should not be null');
+        System.assert(result.containsKey('employee'));
+        System.assert(result.containsKey('upwardChainTest'));
+        System.assert(result.containsKey('reports'));
+
+        List<SIMR__Employee_Directory__c> chain = (List<SIMR__Employee_Directory__c>)result.get('upwardChain');
+        System.assertEquals(1, chain.size(), 'Upward chain should have one manager');
+        System.assertEquals(manager.Id, chain[0].Id);
+
+        SIMR__Employee_Directory__c empResult = (SIMR__Employee_Directory__c)result.get('employee');
+        System.assertEquals(employee.Id, empResult.Id);
+    }
+
+    @isTest
+    static void testGetFullHierarchy_nullInput_returnsSafeDefaults() {
+        Test.startTest();
+        Map<String, Object> result = EmployeeHierarchyController.getFullHierarchy(null);
+        Test.stopTest();
+
+        System.assertNotEquals(null, result);
+        System.assertEquals(null, (SIMR__Employee_Directory__c)result.get('employee'));
+        System.assertEquals(0, ((List<SIMR__Employee_Directory__c>)result.get('upwardChain')).size());
+        System.assertEquals(0, ((List<SIMR__Employee_Directory__c>)result.get('reports')).size());
+    }
+
+    @isTest
+    static void testGetFullHierarchy_brokenManagerLink_stopsGracefully() {
+        User employeeUser = createUser('emp2');
+        SIMR__Employee__c baseEmp = makeBaseEmp('Emp','Two','Ms.','emp2@test.com');
+
+        // Create an employee with a manager reference that resolves to null at query time.
+        // Approach: Create manager, create employee referencing manager, then delete manager.
+        SIMR__Employee_Directory__c tempManager = makeDirectory(null, 'Ghost','Manager', null, baseEmp.Id, 'Mr.');
+
+        SIMR__Employee_Directory__c employee = new SIMR__Employee_Directory__c(
+            SIMR__First_Name__c = 'Emp', SIMR__Last_Name__c = 'Two',
+            SIMR__Email__c = 'emp.two@test.com',
+            SIMR__Employee_User__c = employeeUser.Id,
+            SIMR__Reporting_to__c = tempManager.Id,
+            SIMR__Employee__c = baseEmp.Id,
+            SIMR__Salutation__c = 'Ms.',
+             SIMR__Status__c  = 'Active'
+        );
+        insert employee;
+
+        // Now delete manager so the lookup points to a non-existent, but syntactically valid, Id
+        delete tempManager;
+
+        Test.startTest();
+        Map<String, Object> result = EmployeeHierarchyController.getFullHierarchy(employee.Id);
+        Test.stopTest();
+
+        // Upward chain should be empty due to missing manager record
+        System.assertEquals(0, ((List<SIMR__Employee_Directory__c>)result.get('upwardChain')).size());
+        System.assertEquals(employee.Id, ((SIMR__Employee_Directory__c) result.get('employee')).Id);
+    }
+
+    @isTest
+    static void testGetTotalReporteesCount_multiLevel() {
+        // Null input returns 0
+        System.assertEquals(0, EmployeeHierarchyController.getTotalReporteesCount(null));
+
+        // Build hierarchy: mgr -> lead -> emp1, emp2
+        User mgrU = createUser('mgr3');
+        User leadU = createUser('lead3');
+        User empU1 = createUser('emp31');
+        User empU2 = createUser('emp32');
+
+        SIMR__Employee__c bMgr = makeBaseEmp('Mgr','Three','Mr.','mgr3@test.com');
+        SIMR__Employee__c bLead = makeBaseEmp('Lead','Three','Mr.','lead3@test.com');
+        SIMR__Employee__c bE1 = makeBaseEmp('Emp','ThreeOne','Ms.','e31@test.com');
+        SIMR__Employee__c bE2 = makeBaseEmp('Emp','ThreeTwo','Ms.','e32@test.com');
+
+        SIMR__Employee_Directory__c mgr = makeDirectory(mgrU,'Mgr','Three', null, bMgr.Id, 'Mr.');
+        SIMR__Employee_Directory__c lead = makeDirectory(leadU,'Lead','Three', mgr.Id, bLead.Id, 'Mr.');
+        SIMR__Employee_Directory__c e1 = makeDirectory(empU1,'Emp','ThreeOne', lead.Id, bE1.Id, 'Ms.');
+        SIMR__Employee_Directory__c e2 = makeDirectory(empU2,'Emp','ThreeTwo', lead.Id, bE2.Id, 'Ms.');
+
+        Test.startTest();
+        Integer mgrCount = EmployeeHierarchyController.getTotalReporteesCount(mgr.Id);
+        Integer leadCount = EmployeeHierarchyController.getTotalReporteesCount(lead.Id);
+        Test.stopTest();
+
+        System.assertEquals(3, mgrCount, 'Manager should see lead + two employees');
+        System.assertEquals(2, leadCount, 'Lead should see two employees');
+    }
+
+    @isTest
+    static void testGetCurrentEmployeeId_happy_and_noRecord() {
+        User testUser = createUser('cur');
+        SIMR__Employee__c baseEmp = makeBaseEmp('Current','User','Mr.','currenttest@test.com');
+        SIMR__Employee_Directory__c currentEmp = makeDirectory(testUser,'Current','User', null, baseEmp.Id, 'Mr.');
+
+        // Use a single start/stop around both runAs scopes to avoid nested testing state
+        Test.startTest();
+
+        // Scope 1: user with directory record
+        System.runAs(testUser) {
+            Id empId = EmployeeHierarchyController.getCurrentEmployeeId();
+            System.assertEquals(currentEmp.Id, empId, 'Should return the correct employee id');
+        }
+
+        // Scope 2: another user without directory record should get null
+        User noDirUser = createUser('norec');
+        System.runAs(noDirUser) {
+            Id empId2 = EmployeeHierarchyController.getCurrentEmployeeId();
+            System.assertEquals(null, empId2, 'Should return null when no directory record exists');
+        }
+
+        Test.stopTest();
+    }
+}
