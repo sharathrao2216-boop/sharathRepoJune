@@ -39,10 +39,10 @@ public class HierarchyTest {
         User managerUser = createUser('mgr');
         User employeeUser = createUser('emp');
 
-        SIMR__Employee__c baseManager = makeBaseEmp('Manager','One','Mr.','managertest@test.com');
+        SIMR__Employee__c baseManager = makeBaseEmp('Manager','One','Mr.','managertestTest@test.com');
         SIMR__Employee__c baseEmployee = makeBaseEmp('Employee','One','Ms.','employee@test.com');
 
-        SIMR__Employee_Directory__c manager = makeDirectory(managerUser, 'Manager','One', null, baseManager.Id, 'Mr.');
+        SIMR__Employee_Directory__c manager = makeDirectory(managerUser, 'ManagerTest','One', null, baseManager.Id, 'Mr.');
         SIMR__Employee_Directory__c employee = makeDirectory(employeeUser, 'Employee','One', manager.Id, baseEmployee.Id, 'Ms.');
 
         Test.startTest();
@@ -69,7 +69,7 @@ public class HierarchyTest {
         Test.stopTest();
 
         System.assertNotEquals(null, result);
-        System.assertEquals(null, (SIMR__Employee_Directory__c)result.get('employee'));
+        System.assertEquals(null, (SIMR__Employee_Directory__c)result.get('employeeTest'));
         System.assertEquals(0, ((List<SIMR__Employee_Directory__c>)result.get('upwardChain')).size());
         System.assertEquals(0, ((List<SIMR__Employee_Directory__c>)result.get('reports')).size());
     }
